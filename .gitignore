@@ -1,0 +1,9 @@
+# Environment files containing local credentials
+.env
+**/.env
+
+# Go build outputs
+backend/bin/
+backend/*.exe
+*.test
+coverage.out
