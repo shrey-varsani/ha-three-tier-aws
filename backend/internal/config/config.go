@@ -13,6 +13,7 @@ import (
 
 // Config holds all runtime configuration loaded from .env and process environment variables.
 type Config struct {
+	EnvFile         string
 	AppEnv          string
 	ServerPort      string
 	InstanceID      string
@@ -61,15 +62,11 @@ func (d DBConfig) DSN() string {
 }
 
 // Load reads environment variables (loading .env if present) and validates the resulting Config.
+// Existing process environment variables always take precedence over .env entries.
 func Load() (*Config, error) {
-	envFile := strings.TrimSpace(os.Getenv("ENV_FILE"))
-	if envFile != "" {
-		if err := godotenv.Load(envFile); err != nil {
-			return nil, fmt.Errorf("load env file %q: %w", envFile, err)
-		}
-	} else {
-		// Load .env if present; ignore missing file so production env injection works seamlessly.
-		_ = godotenv.Load()
+	loadedEnvFile, err := loadEnvFile()
+	if err != nil {
+		return nil, err
 	}
 
 	defaultInstanceID, err := os.Hostname()
@@ -78,6 +75,7 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
+		EnvFile:         loadedEnvFile,
 		AppEnv:          getEnvString("APP_ENV", "development"),
 		ServerPort:      getEnvString("SERVER_PORT", "8080"),
 		InstanceID:      getEnvString("INSTANCE_ID", defaultInstanceID),
@@ -88,11 +86,11 @@ func Load() (*Config, error) {
 		ShutdownTimeout: getEnvDuration("SHUTDOWN_TIMEOUT", 15*time.Second),
 		AutoMigrate:     getEnvBool("AUTO_MIGRATE", true),
 		DB: DBConfig{
-			URL:               getEnvString("DATABASE_URL", ""),
+			URL:               getEnvExact("DATABASE_URL", ""),
 			Host:              getEnvString("DB_HOST", "localhost"),
 			Port:              getEnvInt("DB_PORT", 5432),
 			User:              getEnvString("DB_USER", "postgres"),
-			Password:          getEnvString("DB_PASSWORD", "postgres"),
+			Password:          getEnvExact("DB_PASSWORD", "postgres"),
 			Name:              getEnvString("DB_NAME", "appdb"),
 			SSLMode:           getEnvString("DB_SSLMODE", "disable"),
 			MaxConns:          int32(getEnvInt("DB_MAX_CONNS", 15)),
@@ -109,6 +107,31 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// loadEnvFile resolves and loads an .env file without overwriting existing process env vars.
+func loadEnvFile() (string, error) {
+	if explicit := strings.TrimSpace(os.Getenv("ENV_FILE")); explicit != "" {
+		if err := godotenv.Load(explicit); err != nil {
+			return "", fmt.Errorf("load env file %q: %w", explicit, err)
+		}
+		return explicit, nil
+	}
+
+	// Support running from backend/, repo root (backend/.env), or cmd/server/ (../../.env).
+	candidates := []string{".env", "backend/.env", "../../.env"}
+	for _, path := range candidates {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() {
+			if err := godotenv.Load(path); err != nil {
+				return "", fmt.Errorf("load env file %q: %w", path, err)
+			}
+			return path, nil
+		}
+	}
+
+	// No .env file found; rely on OS/container environment variables.
+	return "", nil
 }
 
 // Validate checks required settings and sanity bounds.
@@ -150,6 +173,14 @@ func (c *Config) Validate() error {
 func getEnvString(key, fallback string) string {
 	if val, ok := os.LookupEnv(key); ok && strings.TrimSpace(val) != "" {
 		return strings.TrimSpace(val)
+	}
+	return fallback
+}
+
+// getEnvExact preserves exact characters (such as spaces in passwords) when a variable is set.
+func getEnvExact(key, fallback string) string {
+	if val, ok := os.LookupEnv(key); ok {
+		return val
 	}
 	return fallback
 }

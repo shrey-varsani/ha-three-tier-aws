@@ -33,6 +33,16 @@ func main() {
 		slog.String("app_env", cfg.AppEnv),
 	)
 
+	logger.Info("configuration loaded",
+		slog.String("env_file", cfg.EnvFile),
+		slog.Bool("using_database_url", cfg.DB.URL != ""),
+		slog.String("db_host", cfg.DB.Host),
+		slog.Int("db_port", cfg.DB.Port),
+		slog.String("db_user", cfg.DB.User),
+		slog.String("db_name", cfg.DB.Name),
+		slog.String("db_sslmode", cfg.DB.SSLMode),
+	)
+
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), cfg.DB.ConnectTimeout*2)
 	pool, err := database.NewPool(startupCtx, cfg.DB)
 	cancelStartup()
