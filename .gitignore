@@ -3,7 +3,7 @@
 **/.env
 
 # Go build outputs
-backend/bin/
-backend/*.exe
+bin/
+*.exe
 *.test
 coverage.out
