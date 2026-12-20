@@ -63,6 +63,26 @@ services:
       retries: 5
       start_period: 10s
 
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: ha-three-tier-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    networks:
+      - app_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
 volumes:
   postgres_data:
 
