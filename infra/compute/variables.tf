@@ -132,6 +132,12 @@ variable "health_check_path" {
   default     = "/health/ready"
 }
 
+variable "certificate_arn" {
+  description = "Optional ACM certificate ARN to enable HTTPS (port 443) and redirect HTTP (port 80) to HTTPS on the ALB."
+  type        = string
+  default     = null
+}
+
 variable "instance_type" {
   description = "EC2 instance type for application servers."
   type        = string

@@ -22,6 +22,28 @@ locals {
   )
 }
 
+data "aws_caller_identity" "current" {}
+
+# ------------------------------------------------------------------------------
+# Customer Managed KMS Key (RDS + S3 encryption at rest)
+# ------------------------------------------------------------------------------
+
+resource "aws_kms_key" "data" {
+  description             = "Customer managed KMS key for RDS PostgreSQL and S3 assets encryption."
+  deletion_window_in_days = 10
+  enable_key_rotation     = true
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-data-kms"
+    Tier = "data"
+  })
+}
+
+resource "aws_kms_alias" "data" {
+  name          = "alias/${local.name_prefix}-data"
+  target_key_id = aws_kms_key.data.key_id
+}
+
 # ------------------------------------------------------------------------------
 # Amazon RDS PostgreSQL (Multi-AZ in isolated DB subnets)
 # ------------------------------------------------------------------------------
@@ -40,18 +62,23 @@ resource "aws_db_subnet_group" "this" {
 resource "aws_db_instance" "postgres" {
   identifier = "${local.name_prefix}-postgres"
 
-  engine                      = "postgres"
-  engine_version              = var.db_engine_version
-  instance_class              = var.db_instance_class
-  allocated_storage           = var.db_allocated_storage
-  max_allocated_storage       = var.db_max_allocated_storage
-  storage_type                = "gp3"
-  storage_encrypted           = true
-  db_name                     = var.db_name
-  username                    = var.db_username
-  password                    = var.db_password
-  manage_master_user_password = var.db_password == null ? true : null
-  port                        = var.db_port
+  engine                                = "postgres"
+  engine_version                        = var.db_engine_version
+  instance_class                        = var.db_instance_class
+  allocated_storage                     = var.db_allocated_storage
+  max_allocated_storage                 = var.db_max_allocated_storage
+  storage_type                          = "gp3"
+  storage_encrypted                     = true
+  kms_key_id                            = aws_kms_key.data.arn
+  db_name                               = var.db_name
+  username                              = var.db_username
+  password                              = var.db_password
+  manage_master_user_password           = var.db_password == null ? true : null
+  port                                  = var.db_port
+  iam_database_authentication_enabled   = true
+  performance_insights_enabled          = true
+  performance_insights_kms_key_id       = aws_kms_key.data.arn
+  performance_insights_retention_period = 7
 
   multi_az               = var.multi_az
   publicly_accessible    = false
@@ -72,6 +99,87 @@ resource "aws_db_instance" "postgres" {
 }
 
 # ------------------------------------------------------------------------------
+# S3 Access Logging Bucket (SSE-S3 required by AWS for log delivery buckets)
+# ------------------------------------------------------------------------------
+
+#trivy:ignore:AWS-0089 Access logging bucket does not log to itself to prevent infinite recursion.
+resource "aws_s3_bucket" "assets_logs" {
+  bucket_prefix = substr("${local.name_prefix}-assets-logs-", 0, 37)
+  force_destroy = var.s3_force_destroy
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-assets-logs"
+    Tier = "data"
+  })
+}
+
+resource "aws_s3_bucket_public_access_block" "assets_logs" {
+  bucket = aws_s3_bucket.assets_logs.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "assets_logs" {
+  bucket = aws_s3_bucket.assets_logs.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_versioning" "assets_logs" {
+  bucket = aws_s3_bucket.assets_logs.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+#trivy:ignore:AWS-0132 AWS does not support SSE-KMS on S3 server access logging destination buckets.
+resource "aws_s3_bucket_server_side_encryption_configuration" "assets_logs" {
+  bucket = aws_s3_bucket.assets_logs.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+data "aws_iam_policy_document" "assets_logs_delivery" {
+  statement {
+    sid    = "AllowS3ServerAccessLogDelivery"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["logging.s3.amazonaws.com"]
+    }
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.assets_logs.arn}/assets/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_s3_bucket.assets.arn]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "assets_logs" {
+  bucket = aws_s3_bucket.assets_logs.id
+  policy = data.aws_iam_policy_document.assets_logs_delivery.json
+}
+
+# ------------------------------------------------------------------------------
 # S3 Bucket for Attachments & Static Assets (Public Access Blocked)
 # ------------------------------------------------------------------------------
 
@@ -84,6 +192,12 @@ resource "aws_s3_bucket" "assets" {
     Name = "${local.name_prefix}-assets"
     Tier = "data"
   })
+}
+
+resource "aws_s3_bucket_logging" "assets" {
+  bucket        = aws_s3_bucket.assets.id
+  target_bucket = aws_s3_bucket.assets_logs.id
+  target_prefix = "assets/"
 }
 
 resource "aws_s3_bucket_public_access_block" "assets" {
@@ -116,8 +230,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "assets" {
 
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.data.arn
     }
+    bucket_key_enabled = true
   }
 }
 
@@ -168,6 +284,16 @@ data "aws_iam_policy_document" "s3_rw" {
       "s3:DeleteObject",
     ]
     resources = ["${aws_s3_bucket.assets.arn}/*"]
+  }
+
+  statement {
+    sid    = "UseAssetsKmsKey"
+    effect = "Allow"
+    actions = [
+      "kms:Decrypt",
+      "kms:GenerateDataKey",
+    ]
+    resources = [aws_kms_key.data.arn]
   }
 }
 

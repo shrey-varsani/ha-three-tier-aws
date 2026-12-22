@@ -99,6 +99,7 @@ locals {
 # Application Load Balancer (public subnets, alb_sg)
 # ------------------------------------------------------------------------------
 
+#trivy:ignore:AWS-0053 Internet-facing ALB is intentional as the public ingress tier of the three-tier architecture.
 resource "aws_lb" "app" {
   name                       = substr("${local.name_prefix}-alb", 0, 32)
   internal                   = false
@@ -147,10 +148,39 @@ resource "aws_lb_target_group" "app" {
   })
 }
 
+#trivy:ignore:AWS-0054 Falls back to HTTP forwarding when certificate_arn is not provided; set certificate_arn to redirect HTTP->HTTPS and terminate TLS 1.3.
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.app.arn
   port              = 80
   protocol          = "HTTP"
+
+  default_action {
+    type             = var.certificate_arn != null ? "redirect" : "forward"
+    target_group_arn = var.certificate_arn == null ? aws_lb_target_group.app.arn : null
+
+    dynamic "redirect" {
+      for_each = var.certificate_arn != null ? [1] : []
+      content {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
+  }
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-alb-http-listener"
+  })
+}
+
+resource "aws_lb_listener" "https" {
+  count = var.certificate_arn != null ? 1 : 0
+
+  load_balancer_arn = aws_lb.app.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.certificate_arn
 
   default_action {
     type             = "forward"
@@ -158,7 +188,7 @@ resource "aws_lb_listener" "http" {
   }
 
   tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-alb-http-listener"
+    Name = "${local.name_prefix}-alb-https-listener"
   })
 }
 
