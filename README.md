@@ -1,5 +1,7 @@
 # Highly Available Three-Tier Web Application (`ha-three-tier-aws`)
 
+[![CI Pipeline](https://github.com/shrey-varsani/ha-three-tier-aws/actions/workflows/ci.yml/badge.svg)](https://github.com/shrey-varsani/ha-three-tier-aws/actions/workflows/ci.yml)
+
 A three-tier AWS architecture built with **Go (Gin)**, **PostgreSQL 16**, **React (Vite + TypeScript)**, **Nginx**, **Docker Compose**, and modular **Terraform**. All application endpoints, infrastructure modules, and static security scans were built and verified locally without incurring AWS costs.
 
 For the detailed system specification and component breakdown, see [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -176,6 +178,17 @@ Saved in [trivy-image-report.txt](trivy-image-report.txt) from scanning `ha-thre
 - **`app/api` (`gobinary`):** 56 vulnerabilities (0 CRITICAL, 26 HIGH, 27 MEDIUM, 2 LOW, 1 UNKNOWN)
 
 These baseline findings are tracked for follow-up dependency upgrades (updating Go modules and rebuilding on a patched Alpine base image).
+
+---
+
+## Verification & Metrics
+
+### CI/CD Automation
+
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) automatically runs three parallel jobs on every push and pull request to `main` (passing in ~40s):
+- **Go API:** Sets up Go `1.25.0`, builds `./cmd/api`, and runs `go test ./...`.
+- **Terraform Check:** Sets up Terraform `1.9.0`, checks formatting (`fmt -check -recursive`), initializes with `-backend=false`, and validates `infra/`.
+- **Trivy IaC Scan:** Runs `aquasecurity/trivy-action@master` against `./infra`, failing on `HIGH` and `CRITICAL` misconfigurations.
 
 ---
 
