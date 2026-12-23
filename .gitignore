@@ -7,3 +7,5 @@ bin/
 *.exe
 *.test
 coverage.out
+
+PROJECT_REPORT.md
